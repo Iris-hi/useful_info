@@ -1,7 +1,3 @@
-# Useful Luau
-
-A collection of useful luau modules and files for your projects. This repository contains well-documented, from-scratch implementations of commonly needed functionality.
-
 ## 📋 Modules
 
 ### 🔐 [Cryptographic](src/Cryptographic/)
@@ -120,9 +116,8 @@ end
 
 ## 👤 Authors
 
-**Keira Hopkins**
+**Iris Sanders**
 
-- GitHub: [@NotKeira](https://github.com/NotKeira)
 
 ## 🔮 Future Modules
 
