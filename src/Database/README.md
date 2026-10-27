@@ -430,9 +430,7 @@ Licensed under the MIT License - see the main repository LICENSE file for detail
 
 ## 👤 Author
 
-**Keira Hopkins**
-
-- GitHub: [@NotKeira](https://github.com/NotKeira)
+**Iris Sanders**
 
 ---
 
