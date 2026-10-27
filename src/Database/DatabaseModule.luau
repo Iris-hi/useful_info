@@ -2,7 +2,7 @@
 -->> Provides in-memory database with persistence, indexing, and querying
 -->> Features: CRUD operations, indexing, transactions, data validation, backup/restore
 -->> Built from scratch with no external dependencies
--->> Author: Keira Hopkins (github.com/NotKeira)
+-->> Author: Iris Sanders
 -->> Copyrighted and Licensed under the MIT License
 
 local DatabaseModule = {}
