@@ -1,7 +1,7 @@
 -->> Advanced Cryptographic Module
 -->> Implements AES-256-CBC encryption/decyption and SHA256 hashing
 -->> Built from scratch, no externals.
--->> Author: Keira Hopkins (github.com/NotKeira)
+-->> Author: Iris Sanders
 -->> Copyrighted and Licensed under the MIT License
 
 local CryptoModule = {}
