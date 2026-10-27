@@ -11,7 +11,7 @@
 - DataStore Integration (automatic persistence with retry logic)
 ]]
 -->> Built from scratch, no externals.
--->> Author: Keira Hopkins (github.com/NotKeira)
+-->> Author: Iris Sanders
 -->> Copyrighted and Licensed under the MIT License
 
 local DB = require(script.Parent.DatabaseModule)
