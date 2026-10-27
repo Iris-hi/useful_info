@@ -441,8 +441,7 @@ Licenced under the MIT Licence - see the main repository LICENCE file for detail
 
 ## 👤 Author
 
-**Keira Hopkins**
-- GitHub: [@NotKeira](https://github.com/NotKeira)
+**Iris Sanders**
 
 ---
 
