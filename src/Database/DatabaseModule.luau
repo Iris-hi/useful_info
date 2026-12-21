@@ -1,224 +1,152 @@
--->> Advanced Database System
--->> Provides in-memory database with persistence, indexing, and querying
--->> Features: CRUD operations, indexing, transactions, data validation, backup/restore
--->> Built from scratch with no external dependencies
--->> Author: Iris Sanders
--->> Copyrighted and Licensed under the MIT License
+local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
 
 local DatabaseModule = {}
-
--->> ========================================
--->> CORE DATABASE STRUCTURES
--->> ========================================
 
 local Database = {}
 Database.__index = Database
 
--->> Table structure
 local Table = {}
 Table.__index = Table
 
--->> Index structure for fast lookups
 local Index = {}
 Index.__index = Index
 
--->> Transaction structure for atomic operations
 local Transaction = {}
 Transaction.__index = Transaction
 
--->> ========================================
--->> UTILITY FUNCTIONS
--->> ========================================
+local DataStoreAdapter = {}
+DataStoreAdapter.__index = DataStoreAdapter
 
--->> Deep copy function for data isolation
-local function deepCopy(original)
-	if type(original) ~= "table" then
-		return original
+local function deepCopy(value)
+	if type(value) ~= "table" then
+		return value
 	end
 
 	local copy = {}
-	for key, value in pairs(original) do
-		copy[key] = deepCopy(value)
+	for k, v in value do
+		copy[k] = deepCopy(v)
 	end
-
 	return copy
 end
 
--->> Generate unique ID
-local function generateId()
-	local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	local id = ""
-	local rng = Random.new()
-
-	for i = 1, 16 do
-		local randomIndex = rng:NextInteger(1, #chars)
-		id = id .. chars:sub(randomIndex, randomIndex)
-	end
-
-	return id .. "_" .. tostring(tick())
-end
-
--->> Validate data against schema
 local function validateData(data, schema)
 	if not schema then
 		return true, nil
 	end
 
-	for field, fieldSchema in pairs(schema) do
+	for field, rules in schema do
 		local value = data[field]
 
-		-->> Check required fields
-		if fieldSchema.required and value == nil then
-			return false, `Field '{field}' is required`
+		if value == nil then
+			if rules.required then
+				return false, `Field '{field}' is required`
+			end
+			continue
 		end
 
-		-->> Check data type
-		if value ~= nil and fieldSchema.type then
-			local valueType = type(value)
-			if valueType ~= fieldSchema.type then
-				return false, `Field '{field}' must be of type {fieldSchema.type}, got {valueType}`
-			end
+		if rules.type and type(value) ~= rules.type then
+			return false, `Field '{field}' must be of type {rules.type}, got {type(value)}`
 		end
-
-		-->> Check string length
-		if value and fieldSchema.maxLength and type(value) == "string" then
-			if #value > fieldSchema.maxLength then
-				return false, `Field '{field}' exceeds maximum length of {fieldSchema.maxLength}`
-			end
+		if rules.maxLength and type(value) == "string" and #value > rules.maxLength then
+			return false, `Field '{field}' exceeds maximum length of {rules.maxLength}`
 		end
-
-		-->> Check number range
-		if value and fieldSchema.min and type(value) == "number" then
-			if value < fieldSchema.min then
-				return false, `Field '{field}' must be at least {fieldSchema.min}`
-			end
+		if rules.min and type(value) == "number" and value < rules.min then
+			return false, `Field '{field}' must be at least {rules.min}`
 		end
-
-		if value and fieldSchema.max and type(value) == "number" then
-			if value > fieldSchema.max then
-				return false, `Field '{field}' must be at most {fieldSchema.max}`
-			end
+		if rules.max and type(value) == "number" and value > rules.max then
+			return false, `Field '{field}' must be at most {rules.max}`
 		end
-
-		-->> Check enum values
-		if value and fieldSchema.enum then
-			local found = false
-			for _, enumValue in ipairs(fieldSchema.enum) do
-				if value == enumValue then
-					found = true
-					break
-				end
-			end
-			if not found then
-				return false, `Field '{field}' must be one of: {table.concat(fieldSchema.enum, ", ")}`
-			end
+		if rules.enum and not table.find(rules.enum, value) then
+			return false, `Field '{field}' must be one of: {table.concat(rules.enum, ", ")}`
 		end
 	end
 
 	return true, nil
 end
 
--->> Match query conditions
+local function compare(value, op, target)
+	if op == "$eq" then
+		return value == target
+	elseif op == "$ne" then
+		return value ~= target
+	elseif op == "$in" then
+		return table.find(target, value) ~= nil
+	elseif op == "$nin" then
+		return table.find(target, value) == nil
+	elseif op == "$regex" then
+		return type(value) == "string" and string.match(value, target) ~= nil
+	end
+
+	-- Range operators only make sense when both sides are the same comparable type
+	if type(value) ~= type(target) or (type(value) ~= "number" and type(value) ~= "string") then
+		return false
+	end
+
+	if op == "$gt" then
+		return value > target
+	elseif op == "$gte" then
+		return value >= target
+	elseif op == "$lt" then
+		return value < target
+	elseif op == "$lte" then
+		return value <= target
+	end
+
+	error(`Unknown query operator '{op}'`)
+end
+
 local function matchesQuery(record, query)
 	if not query then
 		return true
 	end
 
-	for field, condition in pairs(query) do
+	for field, condition in query do
 		local value = record[field]
 
 		if type(condition) == "table" then
-			-->> Advanced query operators
-			if condition["$eq"] and value ~= condition["$eq"] then
-				return false
-			end
-			if condition["$ne"] and value == condition["$ne"] then
-				return false
-			end
-			if condition["$gt"] and (not value or value <= condition["$gt"]) then
-				return false
-			end
-			if condition["$gte"] and (not value or value < condition["$gte"]) then
-				return false
-			end
-			if condition["$lt"] and (not value or value >= condition["$lt"]) then
-				return false
-			end
-			if condition["$lte"] and (not value or value > condition["$lte"]) then
-				return false
-			end
-			if condition["$in"] then
-				local found = false
-				for _, v in ipairs(condition["$in"]) do
-					if value == v then
-						found = true
-						break
-					end
-				end
-				if not found then
+			for op, target in condition do
+				if not compare(value, op, target) then
 					return false
 				end
 			end
-			if condition["$nin"] then
-				for _, v in ipairs(condition["$nin"]) do
-					if value == v then
-						return false
-					end
-				end
-			end
-			if condition["$regex"] and type(value) == "string" then
-				if not string.match(value, condition["$regex"]) then
-					return false
-				end
-			end
-		else
-			-->> Simple equality check
-			if value ~= condition then
-				return false
-			end
+		elseif value ~= condition then
+			return false
 		end
 	end
 
 	return true
 end
 
--->> ========================================
--->> INDEX IMPLEMENTATION
--->> ========================================
-
 function Index.new(field)
-	local self = setmetatable({}, Index)
-	self.field = field
-	self.values = {} --// value -> {record_id1, record_id2, ...}
-	return self
+	return setmetatable({ field = field, values = {} }, Index)
 end
 
-function Index:add(recordId, value)
+function Index:add(id, value)
 	if value == nil then
 		return
 	end
 
-	if not self.values[value] then
-		self.values[value] = {}
+	local ids = self.values[value]
+	if not ids then
+		ids = {}
+		self.values[value] = ids
 	end
-
-	table.insert(self.values[value], recordId)
+	table.insert(ids, id)
 end
 
-function Index:remove(recordId, value)
-	if not self.values[value] then
+function Index:remove(id, value)
+	local ids = self.values[value]
+	if not ids then
 		return
 	end
 
-	for i, id in ipairs(self.values[value]) do
-		if id == recordId then
-			table.remove(self.values[value], i)
-			break
-		end
+	local i = table.find(ids, id)
+	if i then
+		table.remove(ids, i)
 	end
-
-	-->> Clean up empty arrays
-	if #self.values[value] == 0 then
+	if #ids == 0 then
 		self.values[value] = nil
 	end
 end
@@ -227,303 +155,222 @@ function Index:find(value)
 	return self.values[value] or {}
 end
 
--->> ========================================
--->> TABLE IMPLEMENTATION
--->> ========================================
-
 function Table.new(name, schema, database)
 	local self = setmetatable({}, Table)
 	self.name = name
 	self.schema = schema
-	self.database = database --// Reference to parent database
-	self.records = {} --// id -> record (ensure this is always initialized)
-	self.indices = {} --// field -> Index (ensure this is always initialized)
-	self.primaryKey = "id"
-	self.autoIncrement = 0
+	self.database = database
+	self.records = {}
+	self.indices = {}
 	return self
 end
 
-function Table:createIndex(field)
-	-->> Ensure indices table exists
-	if not self.indices then
-		self.indices = {}
+function Table:markDirty()
+	if self.database and self.database.dataStore then
+		self.database.dataStore.isDirty = true
 	end
+end
 
+function Table:rebuildIndices()
+	for field, index in self.indices do
+		table.clear(index.values)
+		for id, record in self.records do
+			index:add(id, record[field])
+		end
+	end
+end
+
+function Table:createIndex(field)
 	if self.indices[field] then
 		return false, `Index on field '{field}' already exists`
 	end
 
 	local index = Index.new(field)
-
-	-->> Build index from existing records
-	if self.records then
-		for id, record in pairs(self.records) do
-			index:add(id, record[field])
-		end
+	for id, record in self.records do
+		index:add(id, record[field])
 	end
-
 	self.indices[field] = index
 	return true, nil
 end
 
 function Table:insert(data)
-	-->> Ensure records and indices tables exist
-	if not self.records then
-		self.records = {}
-	end
-	if not self.indices then
-		self.indices = {}
-	end
-
-	-->> Validate data
 	local valid, err = validateData(data, self.schema)
 	if not valid then
 		return nil, err
 	end
 
-	-->> Create record with ID
-	local record = deepCopy(data)
-	local id = data.id or generateId()
-	record.id = id
-	record._createdAt = os.time()
-	record._updatedAt = os.time()
-
-	-->> Check for duplicate primary key
+	local id = data.id or HttpService:GenerateGUID(false)
 	if self.records[id] then
 		return nil, `Record with id '{id}' already exists`
 	end
 
-	-->> Store record
-	self.records[id] = record
+	local record = deepCopy(data)
+	record.id = id
+	record._createdAt = os.time()
+	record._updatedAt = record._createdAt
 
-	-->> Update indices
-	for field, index in pairs(self.indices) do
+	self.records[id] = record
+	for field, index in self.indices do
 		index:add(id, record[field])
 	end
-
-	-->> Mark database as dirty for DataStore
-	if self.database and self.database.dataStore then
-		self.database.dataStore:markDirty()
-	end
+	self:markDirty()
 
 	return deepCopy(record), nil
 end
 
 function Table:findById(id)
-	local record = self.records[id]
-	return record and deepCopy(record) or nil
+	return deepCopy(self.records[id])
 end
 
-function Table:find(query, options)
-	-->> Ensure records and indices tables exist
-	if not self.records then
-		self.records = {}
-		return {}
-	end
-	if not self.indices then
-		self.indices = {}
-	end
-
-	options = options or {}
+-- Returns the live records, callers must copy before handing them out
+function Table:match(query)
 	local results = {}
 
-	-->> Try to use index for faster lookup
-	local indexField = nil
-	local indexValue = nil
-
 	if query then
-		for field, value in pairs(query) do
-			if self.indices[field] and type(value) ~= "table" then
-				indexField = field
-				indexValue = value
-				break
+		for field, value in query do
+			local index = self.indices[field]
+			if index and type(value) ~= "table" then
+				for _, id in index:find(value) do
+					local record = self.records[id]
+					if matchesQuery(record, query) then
+						table.insert(results, record)
+					end
+				end
+				return results
 			end
 		end
 	end
 
-	if indexField then
-		-->> Use index for fast lookup
-		local recordIds = self.indices[indexField]:find(indexValue)
-		for _, id in ipairs(recordIds) do
-			local record = self.records[id]
-			if record and matchesQuery(record, query) then
-				table.insert(results, deepCopy(record))
-			end
-		end
-	else
-		-->> Full table scan
-		for _, record in pairs(self.records) do
-			if matchesQuery(record, query) then
-				table.insert(results, deepCopy(record))
-			end
+	for _, record in self.records do
+		if matchesQuery(record, query) then
+			table.insert(results, record)
 		end
 	end
-
-	-->> Apply sorting
-	if options.sort then
-		table.sort(results, function(a, b)
-			local field = options.sort.field
-			local order = options.sort.order or "asc"
-
-			if order == "asc" then
-				return (a[field] or 0) < (b[field] or 0)
-			else
-				return (a[field] or 0) > (b[field] or 0)
-			end
-		end)
-	end
-
-	-->> Apply pagination
-	if options.limit then
-		local start = (options.offset or 0) + 1
-		local finish = start + options.limit - 1
-		local pagedResults = {}
-
-		for i = start, math.min(finish, #results) do
-			table.insert(pagedResults, results[i])
-		end
-
-		return pagedResults
-	end
-
 	return results
 end
 
-function Table:update(query, updateData)
-	-->> Ensure indices table exists
-	if not self.indices then
-		self.indices = {}
+function Table:find(query, options)
+	options = options or {}
+	local results = self:match(query)
+
+	if options.sort then
+		local field = options.sort.field
+		local desc = options.sort.order == "desc"
+
+		table.sort(results, function(a, b)
+			local x, y = a[field], b[field]
+			if x == nil or y == nil then
+				return y == nil and x ~= nil
+			end
+			if desc then
+				return x > y
+			end
+			return x < y
+		end)
 	end
 
-	local records = self:find(query)
-	local updatedCount = 0
+	local first = (options.offset or 0) + 1
+	local last = options.limit and math.min(first + options.limit - 1, #results) or #results
 
-	for _, record in ipairs(records) do
-		local id = record.id
-		local currentRecord = self.records[id]
+	local page = {}
+	for i = first, last do
+		table.insert(page, deepCopy(results[i]))
+	end
+	return page
+end
 
-		if currentRecord then
-			-->> Remove from indices before update
-			for field, index in pairs(self.indices) do
-				index:remove(id, currentRecord[field])
+function Table:update(query, changes)
+	local matched = self:match(query)
+
+	-- Validate everything up front so a bad change doesn't leave half the records updated
+	local updated = {}
+	for i, record in matched do
+		local new = table.clone(record)
+		for field, value in changes do
+			if field ~= "id" and field ~= "_createdAt" then
+				new[field] = deepCopy(value)
 			end
-
-			-->> Apply updates
-			for field, value in pairs(updateData) do
-				if field ~= "id" and field ~= "_createdAt" then
-					currentRecord[field] = value
-				end
-			end
-			currentRecord._updatedAt = os.time()
-
-			-->> Validate updated record
-			local valid, err = validateData(currentRecord, self.schema)
-			if not valid then
-				return 0, err
-			end
-
-			-->> Re-add to indices
-			for field, index in pairs(self.indices) do
-				index:add(id, currentRecord[field])
-			end
-
-			updatedCount = updatedCount + 1
 		end
+		new._updatedAt = os.time()
+
+		local valid, err = validateData(new, self.schema)
+		if not valid then
+			return 0, err
+		end
+		updated[i] = new
 	end
 
-	-->> Mark database as dirty for DataStore
-	if updatedCount > 0 and self.database and self.database.dataStore then
-		self.database.dataStore:markDirty()
+	for i, old in matched do
+		local new = updated[i]
+		for field, index in self.indices do
+			index:remove(old.id, old[field])
+			index:add(old.id, new[field])
+		end
+		self.records[old.id] = new
 	end
 
-	return updatedCount, nil
+	if #matched > 0 then
+		self:markDirty()
+	end
+	return #matched, nil
 end
 
 function Table:delete(query)
-	-->> Ensure indices table exists
-	if not self.indices then
-		self.indices = {}
-	end
+	local matched = self:match(query)
 
-	local records = self:find(query)
-	local deletedCount = 0
-
-	for _, record in ipairs(records) do
-		local id = record.id
-		local currentRecord = self.records[id]
-
-		if currentRecord then
-			-->> Remove from indices
-			for field, index in pairs(self.indices) do
-				index:remove(id, currentRecord[field])
-			end
-
-			-->> Remove record
-			self.records[id] = nil
-			deletedCount = deletedCount + 1
+	for _, record in matched do
+		for field, index in self.indices do
+			index:remove(record.id, record[field])
 		end
+		self.records[record.id] = nil
 	end
 
-	-->> Mark database as dirty for DataStore
-	if deletedCount > 0 and self.database and self.database.dataStore then
-		self.database.dataStore:markDirty()
+	if #matched > 0 then
+		self:markDirty()
 	end
-
-	return deletedCount, nil
+	return #matched, nil
 end
 
 function Table:count(query)
-	if not query then
-		local count = 0
-		for _ in pairs(self.records) do
-			count = count + 1
-		end
-		return count
+	if query then
+		return #self:match(query)
 	end
 
-	return #self:find(query)
+	local count = 0
+	for _ in self.records do
+		count += 1
+	end
+	return count
 end
 
 function Table:aggregate(operations)
-	local records = self:find()
+	local records = self:match(nil)
 	local results = {}
 
-	for operation, config in pairs(operations) do
-		if operation == "count" then
+	for op, config in operations do
+		if op == "count" then
 			results.count = #records
-		elseif operation == "sum" then
-			local total = 0
-			for _, record in ipairs(records) do
-				total = total + (record[config.field] or 0)
+			continue
+		end
+
+		local total, count, min, max = 0, 0, nil, nil
+		for _, record in records do
+			local value = record[config.field]
+			if type(value) == "number" then
+				total += value
+				count += 1
+				min = if min == nil or value < min then value else min
+				max = if max == nil or value > max then value else max
 			end
+		end
+
+		if op == "sum" then
 			results.sum = total
-		elseif operation == "avg" then
-			local total = 0
-			local count = 0
-			for _, record in ipairs(records) do
-				if record[config.field] then
-					total = total + record[config.field]
-					count = count + 1
-				end
-			end
-			results.avg = count > 0 and total / count or 0
-		elseif operation == "min" then
-			local min = nil
-			for _, record in ipairs(records) do
-				local value = record[config.field]
-				if value and (not min or value < min) then
-					min = value
-				end
-			end
+		elseif op == "avg" then
+			results.avg = if count > 0 then total / count else 0
+		elseif op == "min" then
 			results.min = min
-		elseif operation == "max" then
-			local max = nil
-			for _, record in ipairs(records) do
-				local value = record[config.field]
-				if value and (not max or value > max) then
-					max = value
-				end
-			end
+		elseif op == "max" then
 			results.max = max
 		end
 	end
@@ -531,423 +378,252 @@ function Table:aggregate(operations)
 	return results
 end
 
--->> ========================================
--->> TRANSACTION IMPLEMENTATION
--->> ========================================
-
 function Transaction.new(database)
 	local self = setmetatable({}, Transaction)
 	self.database = database
-	self.operations = {}
+	self.done = false
 	self.backup = {}
-	self.committed = false
-	self.rolledBack = false
+
+	for name, tbl in database.tables do
+		self.backup[name] = deepCopy(tbl.records)
+	end
+
 	return self
 end
 
-function Transaction:createBackup()
-	for tableName, table in pairs(self.database.tables) do
-		self.backup[tableName] = {
-			records = deepCopy(table.records),
-			indices = {},
-		}
-
-		-->> Backup indices
-		for field, index in pairs(table.indices) do
-			self.backup[tableName].indices[field] = deepCopy(index.values)
-		end
-	end
-end
-
-function Transaction:insert(tableName, data)
-	if self.committed or self.rolledBack then
+function Transaction:getTable(name)
+	if self.done then
 		return nil, "Transaction already completed"
 	end
 
-	local table = self.database.tables[tableName]
-	if not table then
-		return nil, `Table '{tableName}' does not exist`
+	local tbl = self.database.tables[name]
+	if not tbl then
+		return nil, `Table '{name}' does not exist`
 	end
-
-	if #self.operations == 0 then
-		self:createBackup()
-	end
-
-	local record, err = table:insert(data)
-	if err then
-		return nil, err
-	end
-
-	table.insert(self.operations, {
-		type = "insert",
-		table = tableName,
-		id = record.id,
-	})
-
-	return record, nil
+	return tbl, nil
 end
 
-function Transaction:update(tableName, query, updateData)
-	if self.committed or self.rolledBack then
-		return 0, "Transaction already completed"
+function Transaction:insert(tableName, data)
+	local tbl, err = self:getTable(tableName)
+	if not tbl then
+		return nil, err
 	end
+	return tbl:insert(data)
+end
 
-	local table = self.database.tables[tableName]
-	if not table then
-		return 0, `Table '{tableName}' does not exist`
-	end
-
-	if #self.operations == 0 then
-		self:createBackup()
-	end
-
-	local count, err = table:update(query, updateData)
-	if err then
+function Transaction:update(tableName, query, changes)
+	local tbl, err = self:getTable(tableName)
+	if not tbl then
 		return 0, err
 	end
-
-	table.insert(self.operations, {
-		type = "update",
-		table = tableName,
-		query = query,
-		count = count,
-	})
-
-	return count, nil
+	return tbl:update(query, changes)
 end
 
 function Transaction:delete(tableName, query)
-	if self.committed or self.rolledBack then
-		return 0, "Transaction already completed"
-	end
-
-	local table = self.database.tables[tableName]
-	if not table then
-		return 0, `Table '{tableName}' does not exist`
-	end
-
-	if #self.operations == 0 then
-		self:createBackup()
-	end
-
-	local count, err = table:delete(query)
-	if err then
+	local tbl, err = self:getTable(tableName)
+	if not tbl then
 		return 0, err
 	end
-
-	table.insert(self.operations, {
-		type = "delete",
-		table = tableName,
-		query = query,
-		count = count,
-	})
-
-	return count, nil
+	return tbl:delete(query)
 end
 
 function Transaction:commit()
-	if self.committed or self.rolledBack then
+	if self.done then
 		return false, "Transaction already completed"
 	end
 
-	self.committed = true
-	self.backup = {} --// Clear backup
+	self.done = true
+	self.backup = nil
 	return true, nil
 end
 
 function Transaction:rollback()
-	if self.committed or self.rolledBack then
+	if self.done then
 		return false, "Transaction already completed"
 	end
 
-	-->> Restore from backup
-	for tableName, backupData in pairs(self.backup) do
-		local table = self.database.tables[tableName]
-		if table then
-			table.records = backupData.records
-
-			-->> Restore indices
-			for field, indexData in pairs(backupData.indices) do
-				if table.indices[field] then
-					table.indices[field].values = indexData
-				end
-			end
+	for name, records in self.backup do
+		local tbl = self.database.tables[name]
+		if tbl then
+			tbl.records = records
+			tbl:rebuildIndices()
+			tbl:markDirty()
 		end
 	end
 
-	self.rolledBack = true
+	self.done = true
+	self.backup = nil
 	return true, nil
 end
-
--->> ========================================
--->> DATASTORE INTEGRATION
--->> ========================================
-
-local DataStoreService = game:GetService("DataStoreService")
-local RunService = game:GetService("RunService")
-
-local DataStoreAdapter = {}
-DataStoreAdapter.__index = DataStoreAdapter
 
 function DataStoreAdapter.new(database, options)
 	local self = setmetatable({}, DataStoreAdapter)
 	self.database = database
-	self.dataStore = DataStoreService:GetDataStore(options.storeName or database.name)
-	self.autoSave = options.autoSave ~= false --// Default true
-	self.saveInterval = options.saveInterval or 30 --// Seconds
-	self.lastSave = 0
-	self.isDirty = false
+	self.store = DataStoreService:GetDataStore(options.storeName or database.name)
+	self.key = "database_" .. database.name
+	self.saveInterval = options.saveInterval or 30
 	self.retryAttempts = options.retryAttempts or 3
 	self.retryDelay = options.retryDelay or 2
+	self.autoSave = false
+	self.isDirty = false
 
-	if self.autoSave then
+	if options.autoSave ~= false then
 		self:startAutoSave()
 	end
+
+	game:BindToClose(function()
+		if self.isDirty then
+			self:save()
+		end
+	end)
 
 	return self
 end
 
-function DataStoreAdapter:startAutoSave()
-	if RunService:IsServer() then
-		spawn(function()
-			while self.autoSave do
-				wait(self.saveInterval)
-				if self.isDirty and tick() - self.lastSave >= self.saveInterval then
-					local success, err = self:save()
-					if success then
-						self.isDirty = false
-					else
-						warn(`DataStore auto-save failed: {err}`)
-					end
-				end
-			end
-		end)
-	end
-end
-
-function DataStoreAdapter:markDirty()
-	self.isDirty = true
-end
-
-function DataStoreAdapter:save(key)
-	if not RunService:IsServer() then
-		return false, "DataStore operations can only be performed on the server"
-	end
-
-	key = key or "database_" .. self.database.name
-
-	local function attemptSave(attempt)
-		local success, result = pcall(function()
-			local data = self.database:backup()
-			return self.dataStore:SetAsync(key, data)
-		end)
-
-		if success then
-			self.lastSave = tick()
-			return true, nil
-		else
-			if attempt < self.retryAttempts then
-				wait(self.retryDelay * attempt)
-				return attemptSave(attempt + 1)
-			else
-				return false, result
-			end
-		end
-	end
-
-	return attemptSave(1)
-end
-
-function DataStoreAdapter:load(key)
-	if not RunService:IsServer() then
-		return false, "DataStore operations can only be performed on the server"
-	end
-
-	key = key or "database_" .. self.database.name
-
-	local function attemptLoad(attempt)
-		local success, result = pcall(function()
-			return self.dataStore:GetAsync(key)
-		end)
-
-		if success then
-			if result then
-				-->> Check if restore method exists
-				if self.database.restore then
-					local restoreSuccess, restoreErr = self.database:restore(result)
-					if restoreSuccess then
-						return true, nil
-					else
-						return false, restoreErr
-					end
-				else
-					-->> Manual restore if method is missing
-					self.database.tables = {}
-					for tableName, tableData in pairs(result.tables or {}) do
-						local table = Table.new(tableData.name, tableData.schema, self.database)
-						table.records = tableData.records or {}
-						table.indices = {}
-						table.primaryKey = tableData.primaryKey or "id"
-						table.autoIncrement = tableData.autoIncrement or 0
-						self.database.tables[tableName] = table
-					end
-					return true, nil
-				end
-			else
-				return true, nil --// No data found, that's okay
-			end
-		else
-			if attempt < self.retryAttempts then
-				wait(self.retryDelay * attempt)
-				return attemptLoad(attempt + 1)
-			else
-				return false, result
-			end
-		end
-	end
-
-	return attemptLoad(1)
-end
-
-function DataStoreAdapter:saveTable(tableName, key)
-	if not RunService:IsServer() then
-		return false, "DataStore operations can only be performed on the server"
-	end
-
-	local table = self.database:getTable(tableName)
-	if not table then
-		return false, `Table '{tableName}' does not exist`
-	end
-
-	key = key or `table_{tableName}`
-
-	local function attemptSave(attempt)
-		local success, result = pcall(function()
-			local tableData = {
-				name = table.name,
-				schema = table.schema,
-				records = table.records,
-				primaryKey = table.primaryKey,
-				autoIncrement = table.autoIncrement,
-				savedAt = os.time(),
-			}
-			return self.dataStore:SetAsync(key, tableData)
-		end)
-
-		if success then
-			return true, nil
-		else
-			if attempt < self.retryAttempts then
-				wait(self.retryDelay * attempt)
-				return attemptSave(attempt + 1)
-			else
-				return false, result
-			end
-		end
-	end
-
-	return attemptSave(1)
-end
-
-function DataStoreAdapter:loadTable(tableName, key)
-	if not RunService:IsServer() then
-		return false, "DataStore operations can only be performed on the server"
-	end
-
-	key = key or `table_{tableName}`
-
-	local function attemptLoad(attempt)
-		local success, result = pcall(function()
-			return self.dataStore:GetAsync(key)
-		end)
-
-		if success then
-			if result then
-				--// Create or update table
-				local table = Table.new(result.name, result.schema)
-				table.records = result.records or {}
-				table.primaryKey = result.primaryKey or "id"
-				table.autoIncrement = result.autoIncrement or 0
-
-				self.database.tables[tableName] = table
-				return true, nil
-			else
-				return true, nil --// No data found
-			end
-		else
-			if attempt < self.retryAttempts then
-				wait(self.retryDelay * attempt)
-				return attemptLoad(attempt + 1)
-			else
-				return false, result
-			end
-		end
-	end
-
-	return attemptLoad(1)
-end
-
-function DataStoreAdapter:deleteData(key)
-	if not RunService:IsServer() then
-		return false, "DataStore operations can only be performed on the server"
-	end
-
-	key = key or "database_" .. self.database.name
-
-	local function attemptDelete(attempt)
-		local success, result = pcall(function()
-			return self.dataStore:RemoveAsync(key)
-		end)
-
-		if success then
+function DataStoreAdapter:retry(callback)
+	local ok, result
+	for attempt = 1, self.retryAttempts do
+		ok, result = pcall(callback)
+		if ok then
 			return true, result
-		else
-			if attempt < self.retryAttempts then
-				wait(self.retryDelay * attempt)
-				return attemptDelete(attempt + 1)
-			else
-				return false, result
-			end
+		end
+		if attempt < self.retryAttempts then
+			task.wait(self.retryDelay * attempt)
 		end
 	end
+	return false, result
+end
 
-	return attemptDelete(1)
+function DataStoreAdapter:startAutoSave()
+	if self.autoSave then
+		return
+	end
+	self.autoSave = true
+
+	task.spawn(function()
+		while self.autoSave do
+			task.wait(self.saveInterval)
+			if self.autoSave and self.isDirty then
+				local ok, err = self:save()
+				if not ok then
+					warn(`DataStore auto-save failed: {err}`)
+				end
+			end
+		end
+	end)
 end
 
 function DataStoreAdapter:stop()
 	self.autoSave = false
 end
 
--->> ========================================
--->> DATABASE IMPLEMENTATION
--->> ========================================
+function DataStoreAdapter:save(key)
+	-- Cleared before the request so changes made while it's in flight still trigger the next save
+	self.isDirty = false
+	local data = self.database:backup()
+
+	local ok, err = self:retry(function()
+		self.store:SetAsync(key or self.key, data)
+	end)
+
+	if not ok then
+		self.isDirty = true
+		return false, err
+	end
+	return true, nil
+end
+
+function DataStoreAdapter:load(key)
+	local ok, result = self:retry(function()
+		return self.store:GetAsync(key or self.key)
+	end)
+
+	if not ok then
+		return false, result
+	end
+	if result then
+		return self.database:restore(result)
+	end
+	return true, nil
+end
+
+function DataStoreAdapter:saveTable(tableName, key)
+	local tbl = self.database.tables[tableName]
+	if not tbl then
+		return false, `Table '{tableName}' does not exist`
+	end
+
+	local data = tbl:serialize()
+	return self:retry(function()
+		self.store:SetAsync(key or `table_{tableName}`, data)
+	end)
+end
+
+function DataStoreAdapter:loadTable(tableName, key)
+	local ok, result = self:retry(function()
+		return self.store:GetAsync(key or `table_{tableName}`)
+	end)
+
+	if not ok then
+		return false, result
+	end
+	if result then
+		self.database.tables[tableName] = Table.deserialize(result, self.database)
+	end
+	return true, nil
+end
+
+function DataStoreAdapter:deleteData(key)
+	return self:retry(function()
+		return self.store:RemoveAsync(key or self.key)
+	end)
+end
+
+function Table:serialize()
+	local indexFields = {}
+	for field in self.indices do
+		table.insert(indexFields, field)
+	end
+
+	return {
+		name = self.name,
+		schema = self.schema,
+		records = deepCopy(self.records),
+		indices = indexFields,
+	}
+end
+
+function Table.deserialize(data, database)
+	local tbl = Table.new(data.name, data.schema, database)
+	tbl.records = deepCopy(data.records or {})
+	for _, field in data.indices or {} do
+		tbl:createIndex(field)
+	end
+	return tbl
+end
 
 function Database.new(name, options)
+	options = options or {}
+
 	local self = setmetatable({}, Database)
 	self.name = name
 	self.tables = {}
 	self.created = os.time()
 	self.dataStore = nil
 
-	-->> Initialize DataStore if requested
-	if options and options.useDataStore then
-		local dsOptions = {
-			storeName = options.storeName,
-			autoSave = options.autoSave,
-			saveInterval = options.saveInterval,
-			retryAttempts = options.retryAttempts,
-			retryDelay = options.retryDelay,
-		}
-		self.dataStore = DataStoreAdapter.new(self, dsOptions)
+	if options.useDataStore then
+		if not RunService:IsServer() then
+			warn(`Database '{name}': DataStore persistence only works on the server, running in memory only`)
+			return self
+		end
 
-		--// Attempt to load existing data
+		self.dataStore = DataStoreAdapter.new(self, options)
+
 		if options.loadOnStart ~= false then
-			spawn(function()
-				local success, err = self.dataStore:load()
-				if not success then
-					warn(`Failed to load database from DataStore: {err}`)
-				end
-			end)
+			local ok, err = self.dataStore:load()
+			if not ok then
+				warn(`Failed to load database '{name}' from DataStore: {err}`)
+			end
 		end
 	end
 
@@ -969,6 +645,9 @@ function Database:dropTable(name)
 	end
 
 	self.tables[name] = nil
+	if self.dataStore then
+		self.dataStore.isDirty = true
+	end
 	return true, nil
 end
 
@@ -977,11 +656,11 @@ function Database:getTable(name)
 end
 
 function Database:listTables()
-	local tables = {}
-	for name in pairs(self.tables) do
-		table.insert(tables, name)
+	local names = {}
+	for name in self.tables do
+		table.insert(names, name)
 	end
-	return tables
+	return names
 end
 
 function Database:beginTransaction()
@@ -989,130 +668,97 @@ function Database:beginTransaction()
 end
 
 function Database:backup()
-	local backup = {
+	local tables = {}
+	for name, tbl in self.tables do
+		tables[name] = tbl:serialize()
+	end
+
+	return {
 		name = self.name,
 		created = self.created,
 		backupTime = os.time(),
-		tables = {},
+		tables = tables,
 	}
+end
 
-	for tableName, table in pairs(self.tables) do
-		backup.tables[tableName] = {
-			name = table.name,
-			schema = table.schema,
-			records = deepCopy(table.records),
-			primaryKey = table.primaryKey,
-			autoIncrement = table.autoIncrement,
-		}
+function Database:restore(backup)
+	if type(backup) ~= "table" or type(backup.tables) ~= "table" then
+		return false, "Invalid backup data"
 	end
 
-	return backup
+	table.clear(self.tables)
+	for name, data in backup.tables do
+		self.tables[name] = Table.deserialize(data, self)
+	end
+	self.created = backup.created or self.created
+
+	return true, nil
 end
 
 function Database:save(key)
-	if self.dataStore then
-		return self.dataStore:save(key)
-	else
+	if not self.dataStore then
 		return false, "DataStore not enabled for this database"
 	end
+	return self.dataStore:save(key)
 end
 
 function Database:load(key)
-	if self.dataStore then
-		return self.dataStore:load(key)
-	else
+	if not self.dataStore then
 		return false, "DataStore not enabled for this database"
 	end
+	return self.dataStore:load(key)
 end
 
 function Database:saveTable(tableName, key)
-	if self.dataStore then
-		return self.dataStore:saveTable(tableName, key)
-	else
+	if not self.dataStore then
 		return false, "DataStore not enabled for this database"
 	end
+	return self.dataStore:saveTable(tableName, key)
 end
 
 function Database:loadTable(tableName, key)
-	if self.dataStore then
-		return self.dataStore:loadTable(tableName, key)
-	else
+	if not self.dataStore then
 		return false, "DataStore not enabled for this database"
 	end
+	return self.dataStore:loadTable(tableName, key)
 end
 
 function Database:enableAutoSave(enabled)
-	if self.dataStore then
-		self.dataStore.autoSave = enabled ~= false
-		if enabled then
-			self.dataStore:startAutoSave()
-		end
-		return true
-	else
+	if not self.dataStore then
 		return false, "DataStore not enabled for this database"
 	end
-end
 
-function Database:forceSync()
-	if self.dataStore then
-		self.dataStore.isDirty = true
-		return self.dataStore:save()
+	if enabled == false then
+		self.dataStore:stop()
 	else
-		return false, "DataStore not enabled for this database"
+		self.dataStore:startAutoSave()
 	end
-end
+	return true, nil
+en
 
--->> ========================================
--->> PUBLIC API
--->> ========================================
-
--->> Create new database
 function DatabaseModule.createDatabase(name, options)
 	return Database.new(name, options)
 end
 
--->> Schema helper functions
 function DatabaseModule.Schema()
 	return {
 		string = function(options)
 			options = options or {}
-			return {
-				type = "string",
-				required = options.required,
-				maxLength = options.maxLength,
-				enum = options.enum,
-			}
+			return { type = "string", required = options.required, maxLength = options.maxLength, enum = options.enum }
 		end,
-
 		number = function(options)
 			options = options or {}
-			return {
-				type = "number",
-				required = options.required,
-				min = options.min,
-				max = options.max,
-			}
+			return { type = "number", required = options.required, min = options.min, max = options.max }
 		end,
-
 		boolean = function(options)
-			options = options or {}
-			return {
-				type = "boolean",
-				required = options.required,
-			}
+			return { type = "boolean", required = options and options.required }
 		end,
-
 		table = function(options)
-			options = options or {}
-			return {
-				type = "table",
-				required = options.required,
-			}
+			return { type = "table", required = options and options.required }
 		end,
 	}
 end
 
--->> Export classes for advanced usage
 DatabaseModule.Database = Database
 DatabaseModule.Table = Table
 DatabaseModule.Index = Index
